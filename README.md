@@ -58,15 +58,26 @@ Windows EXE files and Linux binaries are separate packages. Linux uses the capit
 DuckGuard scan .
 DuckGuard scan Dockerfile
 DuckGuard scan compose.yml --format json
-DuckGuard scan . --severity high --fail-on-findings
+DuckGuard scan . --format sarif > duckguard.sarif
+DuckGuard scan . --severity high --ignore-rule DG-D007 --fail-on-findings
 DuckGuard runtime scan
+DuckGuard runtime scan --container web --timeout-secs 20
 DuckGuard runtime scan --format json
 DuckGuard runtime scan --severity critical --fail-on-findings
 DuckGuard rules
+DuckGuard rules --format json
 DuckGuard --help
 ```
 
 Available severity thresholds: `low`, `medium`, `high`, `critical`. The threshold filters both the displayed results and the failure condition.
+
+Supported output formats: `text` (with automatic TTY coloring, disable via `--no-color` or `NO_COLOR`), `json`, and `sarif` (SARIF v2.1.0).
+
+### Suppressing findings
+
+- CLI flag: `--ignore-rule DG-D003,DG-C008` (repeatable)
+- `.duckguardignore` in the scan target directory: list rule IDs (`DG-D003`) or path/glob patterns (`fixtures/`, `*.dev.yml`)
+- Inline comments in Dockerfile or Compose files: `# duckguard:ignore DG-D003` (next instruction/service) or `# duckguard:ignore-file DG-C008`
 
 Example finding from an intentionally privileged Compose service:
 
@@ -94,21 +105,30 @@ JSON output contains `findings` and `errors`, plus `scanned_files` for static sc
 | DG-D001 | Final Dockerfile stage has no explicit user |
 | DG-D002 | Final Dockerfile stage explicitly selects root |
 | DG-D003 | Base image uses latest or has no tag |
+| DG-D004 | Potential hardcoded secret in ENV or ARG |
+| DG-D005 | ADD instruction used instead of COPY |
+| DG-D006 | Remote script piped directly to shell in RUN |
+| DG-D007 | Final stage has no HEALTHCHECK |
 | DG-C001 | Privileged Compose service |
-| DG-C002 | Host network or PID namespace |
-| DG-C003 | Docker socket mount |
+| DG-C002 | Host network, PID, IPC, or user namespace |
+| DG-C003 | Docker socket or sensitive host path mount |
 | DG-C004 | Selected powerful capabilities |
 | DG-C005 | Port published on all interfaces |
 | DG-C006 | Compose service explicitly selects root |
+| DG-C007 | Insecure security_opt configuration |
+| DG-C008 | Writable service root filesystem |
+| DG-C009 | Missing memory or CPU resource limits |
+| DG-C010 | Service image uses latest or no tag |
+| DG-C011 | Potential hardcoded secret in Compose environment |
 
-A missing Dockerfile USER instruction is an uncertainty: the base image may already provide a non-root user. A version tag also remains mutable; DG-D003 is a basic tag check, not proof of immutable image provenance.
+A missing Dockerfile USER instruction is an uncertainty: the base image may already provide a non-root user. A version tag also remains mutable; DG-D003 and DG-C010 are basic tag checks, not proof of immutable image provenance.
 
 ### Runtime checks
 
 | Rule | Check |
 | --- | --- |
 | DG-R001 | Privileged container |
-| DG-R002 | Host network, PID, or IPC namespace |
+| DG-R002 | Host network, PID, IPC, or user namespace |
 | DG-R003 | Selected sensitive host bind mounts, including Docker sockets |
 | DG-R004 | Selected powerful added capabilities |
 | DG-R005 | Ports published on all interfaces |
@@ -116,19 +136,22 @@ A missing Dockerfile USER instruction is an uncertainty: the base image may alre
 | DG-R007 | Writable root filesystem |
 | DG-R008 | No explicit container memory limit |
 | DG-R009 | No explicit container CPU quota |
+| DG-R010 | Insecure SecurityOpt configuration |
+| DG-R011 | No explicit container PIDs limit |
+| DG-R012 | Potential credential in container environment |
 
 These checks describe Docker configuration. For example, an entrypoint can switch from the configured startup user to a different process user.
 
 ## Limitations
 
-- Dockerfile parsing is line based. Multiline instructions, heredocs, stage inheritance, named build targets, and advanced syntax are not fully supported.
-- Compose interpolation, merged files, includes, and overrides are not resolved.
-- Discovery recognizes `Dockerfile`, `Dockerfile.*`, `compose.yml`, `compose.yaml`, `docker-compose.yml`, and `docker-compose.yaml`. It skips symlinks and common generated directories.
+- Dockerfile parsing supports line continuations, heredocs, and stage inheritance for `USER` / `HEALTHCHECK`, but does not evaluate shell control flow, build-time `ARG` substitutions, or external build targets.
+- Compose interpolation, merged files, `extends`, and `include` directives are not resolved.
+- Discovery recognizes `Dockerfile`, `Dockerfile.*`, `*.dockerfile`, `compose.yml`, `compose.yaml`, `compose.*.yml`, `compose.*.yaml`, `docker-compose.yml`, `docker-compose.yaml`, `docker-compose.*.yml`, and `docker-compose.*.yaml`. It skips symlinks and common generated directories (such as `.git`, `node_modules`, `target`, `.venv`, `dist`, `build`).
 - Compose findings identify services rather than source line numbers.
 - Runtime analysis does not inspect process identities, effective Linux capabilities, traffic, or container files, and does not compare runtime settings with Compose.
 - Host firewalls, Docker Desktop networking, user namespace remapping, and parent cgroup limits affect the interpretation of findings.
-- Bind-mount and capability checks cover selected patterns, not every dangerous configuration.
-- Docker failures and containers disappearing during inspection are reported as errors.
+- Bind-mount, capability, and credential-name checks cover selected patterns, not every dangerous configuration.
+- Docker failures, command timeouts, and containers disappearing during inspection are reported as errors.
 - Local validation has covered Windows with Docker Desktop Linux containers. Native Linux build checks are provided through CI; Windows containers are not validated.
 
 ## Build from source
@@ -151,11 +174,14 @@ Run `powershell -File scripts/package.ps1` on Windows to create a portable ZIP i
 
 ```text
 src/
-  main.rs       CLI and report output
-  discovery.rs  Supported file discovery
-  model.rs      Findings, severities, and static reports
-  scan.rs       Static configuration checks
+  main.rs       CLI, filtering, and report output
+  discovery.rs  Supported file discovery and .duckguardignore
+  model.rs      Findings, severities, rule metadata, and static reports
+  rules.rs      Rule catalog and shared security classifiers
+  sarif.rs      SARIF v2.1.0 report serialization
+  scan.rs       Static Dockerfile and Compose checks
   runtime.rs    Docker configuration collection and checks
+tests/          CLI integration tests
 scripts/        Optional installers and Windows packaging
 ```
 
