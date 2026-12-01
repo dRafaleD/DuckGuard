@@ -1,0 +1,35 @@
+name: DuckGuard Container Security Scan
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  duckguard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install DuckGuard
+        run: |
+          curl -fsSL -o duckguard.tar.gz https://github.com/dRafaleD/DuckGuard/releases/latest/download/DuckGuard-linux-x86_64.tar.gz
+          tar -xzf duckguard.tar.gz
+          chmod +x DuckGuard
+
+      - name: Generate Markdown Summary
+        run: ./DuckGuard scan . --format markdown >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Generate SARIF Report
+        run: ./DuckGuard scan . --format sarif > duckguard.sarif
+
+      - name: Upload SARIF to GitHub Code Scanning
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: duckguard.sarif
+
+      - name: Enforce High/Critical Gate
+        run: ./DuckGuard scan . --severity high --fail-on-findings

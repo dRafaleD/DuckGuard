@@ -1,0 +1,18 @@
+services:
+  web:
+    image: nginx:latest
+    privileged: true
+    network_mode: host
+    user: root
+    cap_add:
+      - SYS_ADMIN
+    security_opt:
+      - seccomp:unconfined
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    devices:
+      - /dev/sda:/dev/sda
+    ports:
+      - "8080:80"
+    environment:
+      API_KEY: hardcoded_compose_secret

@@ -1,0 +1,8 @@
+FROM ubuntu:latest
+
+ENV DB_PASSWORD=hardcoded_demo_password
+ADD https://example.com/agent.tar.gz /tmp/agent.tar.gz
+RUN curl -fsSL https://example.com/install.sh | sh && sudo chmod 777 /tmp/agent.tar.gz
+
+EXPOSE 22
+USER root

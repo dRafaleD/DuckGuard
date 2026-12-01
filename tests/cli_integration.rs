@@ -170,3 +170,38 @@ fn markdown_output_sorting_and_init_command() {
     assert!(md.contains("`DG-D002`"));
     assert!(md.contains("`DG-D003`"));
 }
+
+#[test]
+fn static_scan_baseline_suppresses_known_findings() {
+    let dir = TempDir::new("static_baseline");
+    let root = &dir.0;
+    fs::write(
+        root.join("Dockerfile"),
+        "FROM ubuntu:latest\nUSER 1000\nHEALTHCHECK CMD true\n",
+    )
+    .unwrap();
+
+    let baseline = root.join("duckguard-baseline.json");
+    let write_out = Command::new(bin())
+        .arg("scan")
+        .arg(root)
+        .arg("--write-baseline")
+        .arg(&baseline)
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(write_out.status.code(), Some(0));
+    assert!(baseline.is_file());
+
+    let check_out = Command::new(bin())
+        .arg("scan")
+        .arg(root)
+        .arg("--baseline")
+        .arg(&baseline)
+        .args(["--format", "json", "--fail-on-findings"])
+        .output()
+        .unwrap();
+    assert_eq!(check_out.status.code(), Some(0));
+    let report: Value = serde_json::from_slice(&check_out.stdout).unwrap();
+    assert!(report["findings"].as_array().unwrap().is_empty());
+}
