@@ -37,10 +37,10 @@ fn rules_json_lists_all_categories() {
     assert!(out.status.success());
     let parsed: Value = serde_json::from_slice(&out.stdout).unwrap();
     let arr = parsed.as_array().unwrap();
-    assert!(arr.len() >= 30);
-    assert!(arr.iter().any(|r| r["id"] == "DG-D007"));
-    assert!(arr.iter().any(|r| r["id"] == "DG-C011"));
-    assert!(arr.iter().any(|r| r["id"] == "DG-R012"));
+    assert!(arr.len() >= 36);
+    assert!(arr.iter().any(|r| r["id"] == "DG-D010"));
+    assert!(arr.iter().any(|r| r["id"] == "DG-C012"));
+    assert!(arr.iter().any(|r| r["id"] == "DG-R014"));
 }
 
 #[test]

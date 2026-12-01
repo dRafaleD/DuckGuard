@@ -457,6 +457,31 @@ pub fn scan(file: &Path, data: &str, out: &mut Vec<Finding>) -> Result<(), Strin
                 }
             }
         }
+
+        if !ignores.is_service_ignored(name, "DG-C012") {
+            let drops_all = service
+                .get("cap_drop")
+                .and_then(Value::as_sequence)
+                .is_some_and(|seq| {
+                    seq.iter().filter_map(Value::as_str).any(|c| {
+                        let norm = c.trim().to_ascii_uppercase();
+                        norm == "ALL" || norm == "CAP_ALL"
+                    })
+                });
+            if !drops_all {
+                push_finding(
+                    out,
+                    file,
+                    loc.clone(),
+                    None,
+                    "DG-C012",
+                    Severity::Medium,
+                    "Capabilities are not dropped with cap_drop: [ALL]",
+                    "Default Linux capabilities remain granted because cap_drop does not include ALL.",
+                    "Add cap_drop: [ALL] and selectively add back only required capabilities.",
+                );
+            }
+        }
     }
 
     Ok(())
@@ -522,7 +547,7 @@ services:
 
         let ignored_yml = "\
 services:
-  # duckguard:ignore DG-C008, DG-C009
+  # duckguard:ignore DG-C008, DG-C009, DG-C012
   api:
     image: ghcr.io/org/api:1.4.2
     user: \"1000:1000\"
@@ -541,6 +566,8 @@ services:
     image: ghcr.io/org/api:2.1.0
     user: \"10001:10001\"
     read_only: true
+    cap_drop:
+      - ALL
     security_opt:
       - no-new-privileges:true
     ports:

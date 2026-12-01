@@ -439,6 +439,39 @@ pub fn inspect(c: &Value, out: &mut Vec<Finding>) -> Result<(), String> {
         }
     }
 
+    let drops_all = host
+        .get("CapDrop")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| {
+            arr.iter().filter_map(Value::as_str).any(|c| {
+                let norm = c.trim().to_ascii_uppercase();
+                norm == "ALL" || norm == "CAP_ALL"
+            })
+        });
+    if !drops_all {
+        add(
+            out,
+            name,
+            "DG-R013",
+            Severity::Medium,
+            "Container does not drop ALL capabilities",
+            "HostConfig.CapDrop does not include ALL; default capabilities remain enabled.".into(),
+            "Run the container with --cap-drop=ALL and add only needed capabilities.",
+        );
+    }
+
+    if host.get("OomKillDisable").and_then(Value::as_bool) == Some(true) {
+        add(
+            out,
+            name,
+            "DG-R014",
+            Severity::Low,
+            "OOM killer disabled for container",
+            "HostConfig.OomKillDisable is true, risking host memory exhaustion.".into(),
+            "Do not disable the OOM killer; set an explicit memory limit instead.",
+        );
+    }
+
     Ok(())
 }
 
@@ -468,6 +501,7 @@ mod tests {
                 "NanoCpus": 0,
                 "CpuQuota": 0,
                 "PidsLimit": 0,
+                "OomKillDisable": true,
                 "CapAdd": ["CAP_SYS_ADMIN", "net_admin"],
                 "SecurityOpt": ["seccomp=unconfined"]
             },
@@ -526,6 +560,8 @@ mod tests {
                 "NanoCpus": 500000000,
                 "CpuQuota": 0,
                 "PidsLimit": 128,
+                "OomKillDisable": false,
+                "CapDrop": ["ALL"],
                 "CapAdd": [],
                 "SecurityOpt": ["no-new-privileges:true"]
             },

@@ -282,6 +282,69 @@ fn stage_ignores_rule(ignores: &InlineIgnores, line: Option<usize>, rule_id: &st
         .any(|scope| matches!(scope, RuleScope::Rules(set) if set.contains(rule_id)))
 }
 
+fn sensitive_exposed_ports(value: &str) -> Vec<String> {
+    value
+        .split_whitespace()
+        .filter(|tok| !tok.contains('$'))
+        .filter_map(|tok| {
+            let port = tok.split('/').next().unwrap_or(tok).trim();
+            if matches!(port, "22" | "23" | "3389" | "5900") {
+                Some(port.to_string())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn shell_segments(cmd: &str) -> Vec<&str> {
+    cmd.split([';', '|', '\n'])
+        .flat_map(|s| s.split("&&"))
+        .flat_map(|s| s.split("||"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn uses_sudo(cmd: &str) -> bool {
+    shell_segments(cmd).into_iter().any(|seg| {
+        seg.split_whitespace()
+            .find(|tok| !tok.contains('='))
+            .is_some_and(|tok| tok.rsplit('/').next() == Some("sudo"))
+    })
+}
+
+fn has_insecure_chmod(cmd: &str) -> bool {
+    for seg in shell_segments(cmd) {
+        let mut tokens = seg.split_whitespace().peekable();
+        while let Some(tok) = tokens.next() {
+            if tok.rsplit('/').next() != Some("chmod") {
+                continue;
+            }
+            for arg in tokens.by_ref() {
+                if arg.starts_with('-') {
+                    continue;
+                }
+                let lower = arg.to_ascii_lowercase();
+                if lower == "777"
+                    || lower == "0777"
+                    || lower.contains("a+rwx")
+                    || lower.contains("o+w")
+                    || lower.contains("o+rwx")
+                    || lower.contains("+s")
+                    || (lower.len() == 4
+                        && lower.bytes().all(|b| matches!(b, b'0'..=b'7'))
+                        && matches!(lower.as_bytes()[0], b'2' | b'4' | b'6' | b'7'))
+                {
+                    return true;
+                }
+                break;
+            }
+        }
+    }
+    false
+}
+
 pub fn scan(file: &Path, data: &str, out: &mut Vec<Finding>) {
     let (instructions, ignores) = parse_dockerfile(data);
     let mut stages: HashMap<String, StageState> = HashMap::new();
@@ -396,21 +459,67 @@ pub fn scan(file: &Path, data: &str, out: &mut Vec<Finding>) {
                     }
                 }
             }
-            "RUN"
+            "EXPOSE" if !ignores.is_line_ignored(Some(inst.start_line), "DG-D008") => {
+                for port in sensitive_exposed_ports(&inst.value) {
+                    push_finding(
+                        out,
+                        file,
+                        Some(format!("line {}", inst.start_line)),
+                        Some(inst.start_line),
+                        "DG-D008",
+                        Severity::Medium,
+                        "Sensitive remote administration port exposed",
+                        &format!("Port {port} is exposed; remote administration daemons should generally not run inside containers."),
+                        "Remove SSH/RDP/VNC services from the image and use container runtime exec or bastion tooling instead.",
+                    );
+                }
+            }
+            "RUN" => {
                 if !ignores.is_line_ignored(Some(inst.start_line), "DG-D006")
-                    && has_remote_pipe_to_shell(&inst.raw_value) =>
-            {
-                push_finding(
-                    out,
-                    file,
-                    Some(format!("line {}", inst.start_line)),
-                    Some(inst.start_line),
-                    "DG-D006",
-                    Severity::Medium,
-                    "Remote script piped directly to shell",
-                    "Downloading and piping an unverified remote script directly into a shell risks executing tampered code.",
-                    "Download the script, verify its checksum or signature, and inspect/execute it explicitly.",
-                );
+                    && has_remote_pipe_to_shell(&inst.raw_value)
+                {
+                    push_finding(
+                        out,
+                        file,
+                        Some(format!("line {}", inst.start_line)),
+                        Some(inst.start_line),
+                        "DG-D006",
+                        Severity::Medium,
+                        "Remote script piped directly to shell",
+                        "Downloading and piping an unverified remote script directly into a shell risks executing tampered code.",
+                        "Download the script, verify its checksum or signature, and inspect/execute it explicitly.",
+                    );
+                }
+                if !ignores.is_line_ignored(Some(inst.start_line), "DG-D009")
+                    && uses_sudo(&inst.raw_value)
+                {
+                    push_finding(
+                        out,
+                        file,
+                        Some(format!("line {}", inst.start_line)),
+                        Some(inst.start_line),
+                        "DG-D009",
+                        Severity::Low,
+                        "sudo used inside RUN instruction",
+                        "Invoking sudo during image builds is unnecessary and can leave setuid tooling behind.",
+                        "Switch users with the Dockerfile USER instruction instead of using sudo.",
+                    );
+                }
+                if !ignores.is_line_ignored(Some(inst.start_line), "DG-D010")
+                    && has_insecure_chmod(&inst.raw_value)
+                {
+                    push_finding(
+                        out,
+                        file,
+                        Some(format!("line {}", inst.start_line)),
+                        Some(inst.start_line),
+                        "DG-D010",
+                        Severity::Medium,
+                        "World-writable or setuid/setgid chmod in RUN",
+                        "Granting 777/world-writable or setuid/setgid permissions weakens container filesystem isolation.",
+                        "Apply least-privilege file modes (such as 755 or 644) and avoid setuid/setgid bits.",
+                    );
+                }
             }
             _ => {}
         }
@@ -488,7 +597,8 @@ FROM ubuntu
 ARG API_KEY=hardcoded_secret_xyz
 ENV DB_PASSWORD=\"super_secret_pw\"
 ADD https://example.com/install.sh /tmp/install.sh
-RUN curl -fsSL https://example.com/setup.sh | bash
+RUN curl -fsSL https://example.com/setup.sh | bash && sudo chmod 777 /tmp/work
+EXPOSE 22
 USER root # temporary root
 ";
         let findings = scan_dockerfile_str(df);

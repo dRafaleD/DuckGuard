@@ -52,6 +52,27 @@ pub const RULES: &[RuleMeta] = &[
         name: "Final stage has no HEALTHCHECK",
         description: "The final Dockerfile stage does not define a HEALTHCHECK instruction.",
     },
+    RuleMeta {
+        id: "DG-D008",
+        severity: Severity::Medium,
+        category: RuleCategory::Dockerfile,
+        name: "Sensitive remote administration port exposed",
+        description: "The Dockerfile exposes a remote access port (SSH, Telnet, RDP, or VNC).",
+    },
+    RuleMeta {
+        id: "DG-D009",
+        severity: Severity::Low,
+        category: RuleCategory::Dockerfile,
+        name: "sudo used inside RUN instruction",
+        description: "Using sudo inside a container build can introduce setuid privilege-escalation risks.",
+    },
+    RuleMeta {
+        id: "DG-D010",
+        severity: Severity::Medium,
+        category: RuleCategory::Dockerfile,
+        name: "World-writable or setuid/setgid chmod in RUN",
+        description: "Setting 777, a+rwx, or setuid/setgid bits inside an image weakens file permission boundaries.",
+    },
     // Compose checks
     RuleMeta {
         id: "DG-C001",
@@ -129,6 +150,13 @@ pub const RULES: &[RuleMeta] = &[
         category: RuleCategory::Compose,
         name: "Potential hardcoded secret in environment",
         description: "A Compose environment entry assigns a literal value to a credential-like variable name.",
+    },
+    RuleMeta {
+        id: "DG-C012",
+        severity: Severity::Medium,
+        category: RuleCategory::Compose,
+        name: "Capabilities are not dropped with cap_drop: [ALL]",
+        description: "The service does not explicitly drop all default Linux capabilities before adding only required ones.",
     },
     // Runtime checks
     RuleMeta {
@@ -214,6 +242,20 @@ pub const RULES: &[RuleMeta] = &[
         category: RuleCategory::Runtime,
         name: "Potential credential in container environment",
         description: "The container environment defines a credential-like variable name with a non-empty value.",
+    },
+    RuleMeta {
+        id: "DG-R013",
+        severity: Severity::Medium,
+        category: RuleCategory::Runtime,
+        name: "Container does not drop ALL capabilities",
+        description: "HostConfig.CapDrop does not include ALL, leaving default Linux capabilities enabled.",
+    },
+    RuleMeta {
+        id: "DG-R014",
+        severity: Severity::Low,
+        category: RuleCategory::Runtime,
+        name: "OOM killer disabled for container",
+        description: "HostConfig.OomKillDisable is enabled, which may allow the container to exhaust host memory.",
     },
 ];
 
