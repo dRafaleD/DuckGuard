@@ -1,6 +1,7 @@
 mod compose;
 mod discovery;
 mod dockerfile;
+mod markdown;
 mod model;
 mod rules;
 mod runtime;
@@ -9,7 +10,8 @@ mod scan;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use model::{Finding, Report, Severity};
-use std::{collections::HashSet, io::IsTerminal, path::PathBuf, process::ExitCode};
+use serde::Serialize;
+use std::{collections::HashSet, fs, io::IsTerminal, path::PathBuf, process::ExitCode};
 
 #[derive(Parser)]
 #[command(
@@ -45,6 +47,14 @@ enum Command {
     Rules {
         #[arg(long, value_enum, default_value = "text")]
         format: RulesFormat,
+    },
+    /// Create a starter .duckguardignore file in the target directory
+    Init {
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Overwrite an existing .duckguardignore file
+        #[arg(long)]
+        force: bool,
     },
     /// Inspect running containers using the current Docker context
     Runtime {
@@ -83,6 +93,7 @@ enum Format {
     Text,
     Json,
     Sarif,
+    Markdown,
 }
 
 #[derive(Clone, ValueEnum)]
@@ -90,6 +101,16 @@ enum RulesFormat {
     Text,
     Json,
 }
+
+const STARTER_IGNORE: &str = "\
+# DuckGuard ignore configuration
+# List rule IDs (e.g. DG-D007) or path/glob patterns to exclude from static scans.
+#
+# Examples:
+# DG-D007
+# tests/fixtures/
+# *.dev.yml
+";
 
 fn use_color(no_color: bool) -> bool {
     !no_color && std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none()
@@ -123,7 +144,7 @@ fn build_ignored_rules(cli_rules: &[String], file_rules: &HashSet<String>) -> Ha
     set
 }
 
-fn filter_findings(
+fn filter_and_sort_findings(
     findings: &mut Vec<Finding>,
     min_severity: Severity,
     ignored_rules: &HashSet<String>,
@@ -131,43 +152,103 @@ fn filter_findings(
     findings.retain(|f| {
         f.severity >= min_severity && !ignored_rules.contains(&f.rule_id.to_ascii_uppercase())
     });
+    findings.sort_by(|a, b| {
+        b.severity
+            .cmp(&a.severity)
+            .then_with(|| a.file.cmp(&b.file))
+            .then_with(|| a.line.cmp(&b.line))
+            .then_with(|| a.rule_id.cmp(b.rule_id))
+    });
 }
 
-fn print_findings_text(
-    header: &str,
+fn format_summary_line(
+    target_count: usize,
+    target_label: &str,
     findings: &[Finding],
     errors: &[String],
-    summary: String,
-    color: bool,
-) {
-    println!("{header}\n");
-    for f in findings {
-        let loc = f
-            .location
-            .as_ref()
-            .map(|s| format!(" · {s}"))
-            .unwrap_or_default();
-        println!(
-            "{} {}  {}\n  {}{}\n  {}\n  Fix: {}\n",
-            format_severity(f.severity, color),
-            f.rule_id,
-            f.title,
-            f.file,
-            loc,
-            f.detail,
-            f.recommendation
-        );
+) -> String {
+    let (crit, high, med, low) = markdown::severity_counts(findings);
+    if findings.is_empty() {
+        format!(
+            "{target_count} {target_label}, 0 finding(s), {} error(s)",
+            errors.len()
+        )
+    } else {
+        format!(
+            "{target_count} {target_label}, {} finding(s) [{crit} critical, {high} high, {med} medium, {low} low], {} error(s)",
+            findings.len(),
+            errors.len()
+        )
     }
-    for e in errors {
-        eprintln!("Error: {e}");
-    }
-    println!("{summary}");
 }
 
-fn exit_code(errors: &[String], findings: &[Finding], fail_on_findings: bool) -> ExitCode {
+struct OutputMeta<'a> {
+    format: Format,
+    header: &'a str,
+    target_label: &'a str,
+    target_count: usize,
+    fail_on_findings: bool,
+    no_color: bool,
+}
+
+fn emit_report<T: Serialize>(
+    meta: OutputMeta<'_>,
+    report: &T,
+    findings: &[Finding],
+    errors: &[String],
+) -> ExitCode {
+    match meta.format {
+        Format::Json => println!(
+            "{}",
+            serde_json::to_string_pretty(report).expect("serialize report")
+        ),
+        Format::Sarif => println!(
+            "{}",
+            serde_json::to_string_pretty(&sarif::to_sarif(findings)).expect("serialize sarif")
+        ),
+        Format::Markdown => print!(
+            "{}",
+            markdown::render(
+                meta.header,
+                meta.target_label,
+                meta.target_count,
+                findings,
+                errors
+            )
+        ),
+        Format::Text => {
+            let color = use_color(meta.no_color);
+            println!("{}\n", meta.header);
+            for f in findings {
+                let loc = f
+                    .location
+                    .as_ref()
+                    .map(|s| format!(" · {s}"))
+                    .unwrap_or_default();
+                println!(
+                    "{} {}  {}\n  {}{}\n  {}\n  Fix: {}\n",
+                    format_severity(f.severity, color),
+                    f.rule_id,
+                    f.title,
+                    f.file,
+                    loc,
+                    f.detail,
+                    f.recommendation
+                );
+            }
+            for e in errors {
+                eprintln!("Error: {e}");
+            }
+            println!(
+                "{}",
+                format_summary_line(meta.target_count, meta.target_label, findings, errors)
+            );
+        }
+    }
+
     if !errors.is_empty() {
         ExitCode::from(2)
-    } else if fail_on_findings && !findings.is_empty() {
+    } else if meta.fail_on_findings && !findings.is_empty() {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
@@ -195,6 +276,29 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        Command::Init { path, force } => {
+            if !path.is_dir() {
+                eprintln!(
+                    "Error: {}: target must be an existing directory",
+                    path.display()
+                );
+                return ExitCode::from(2);
+            }
+            let target = path.join(".duckguardignore");
+            if target.exists() && !force {
+                eprintln!(
+                    "Error: {} already exists (pass --force to overwrite)",
+                    target.display()
+                );
+                return ExitCode::from(2);
+            }
+            if let Err(e) = fs::write(&target, STARTER_IGNORE) {
+                eprintln!("Error: failed to write {}: {e}", target.display());
+                return ExitCode::from(2);
+            }
+            println!("Created {}", target.display());
+            ExitCode::SUCCESS
+        }
         Command::Runtime {
             command:
                 RuntimeCommand::Scan {
@@ -215,35 +319,21 @@ fn main() -> ExitCode {
                 containers,
                 timeout_secs,
             });
-            filter_findings(&mut report.findings, severity, &ignored_set);
+            filter_and_sort_findings(&mut report.findings, severity, &ignored_set);
 
-            match format {
-                Format::Json => println!(
-                    "{}",
-                    serde_json::to_string_pretty(&report).expect("serialize report")
-                ),
-                Format::Sarif => println!(
-                    "{}",
-                    serde_json::to_string_pretty(&sarif::to_sarif(&report.findings))
-                        .expect("serialize sarif")
-                ),
-                Format::Text => {
-                    let summary = format!(
-                        "{} container(s), {} finding(s), {} error(s)",
-                        report.scanned_containers,
-                        report.findings.len(),
-                        report.errors.len()
-                    );
-                    print_findings_text(
-                        "DuckGuard — Running Container Configuration",
-                        &report.findings,
-                        &report.errors,
-                        summary,
-                        use_color(no_color),
-                    );
-                }
-            }
-            exit_code(&report.errors, &report.findings, fail_on_findings)
+            emit_report(
+                OutputMeta {
+                    format,
+                    header: "DuckGuard — Running Container Configuration",
+                    target_label: "container(s)",
+                    target_count: report.scanned_containers,
+                    fail_on_findings,
+                    no_color,
+                },
+                &report,
+                &report.findings,
+                &report.errors,
+            )
         }
         Command::Scan {
             path,
@@ -267,40 +357,26 @@ fn main() -> ExitCode {
                     errors.push(format!("{}: {e}", file.display()));
                 }
             }
-            filter_findings(&mut findings, severity, &ignored_set);
+            filter_and_sort_findings(&mut findings, severity, &ignored_set);
 
             let report = Report {
                 scanned_files: files.len(),
                 findings,
                 errors,
             };
-            match format {
-                Format::Json => println!(
-                    "{}",
-                    serde_json::to_string_pretty(&report).expect("serialize report")
-                ),
-                Format::Sarif => println!(
-                    "{}",
-                    serde_json::to_string_pretty(&sarif::to_sarif(&report.findings))
-                        .expect("serialize sarif")
-                ),
-                Format::Text => {
-                    let summary = format!(
-                        "{} file(s), {} finding(s), {} error(s)",
-                        report.scanned_files,
-                        report.findings.len(),
-                        report.errors.len()
-                    );
-                    print_findings_text(
-                        "DuckGuard — Container Security Scanner",
-                        &report.findings,
-                        &report.errors,
-                        summary,
-                        use_color(no_color),
-                    );
-                }
-            }
-            exit_code(&report.errors, &report.findings, fail_on_findings)
+            emit_report(
+                OutputMeta {
+                    format,
+                    header: "DuckGuard — Container Security Scanner",
+                    target_label: "file(s)",
+                    target_count: report.scanned_files,
+                    fail_on_findings,
+                    no_color,
+                },
+                &report,
+                &report.findings,
+                &report.errors,
+            )
         }
     }
 }

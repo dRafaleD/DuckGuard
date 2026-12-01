@@ -113,3 +113,60 @@ fn scan_cli_json_sarif_ignore_and_exit_codes() {
         .unwrap();
     assert_eq!(err_out.status.code(), Some(2));
 }
+
+#[test]
+fn markdown_output_sorting_and_init_command() {
+    let dir = TempDir::new("md_init");
+    let root = &dir.0;
+
+    // init creates .duckguardignore
+    let init_ok = Command::new(bin()).arg("init").arg(root).output().unwrap();
+    assert_eq!(init_ok.status.code(), Some(0));
+    assert!(root.join(".duckguardignore").is_file());
+
+    // second init without --force fails with exit code 2
+    let init_dup = Command::new(bin()).arg("init").arg(root).output().unwrap();
+    assert_eq!(init_dup.status.code(), Some(2));
+
+    // init --force overwrites cleanly
+    let init_force = Command::new(bin())
+        .arg("init")
+        .arg(root)
+        .arg("--force")
+        .output()
+        .unwrap();
+    assert_eq!(init_force.status.code(), Some(0));
+
+    // Create Dockerfile with High (DG-D002) and Low (DG-D003) findings
+    fs::write(
+        root.join("Dockerfile"),
+        "FROM ubuntu:latest\nUSER root\nHEALTHCHECK CMD true\n",
+    )
+    .unwrap();
+
+    // Verify sorting puts High before Low in JSON
+    let json_out = Command::new(bin())
+        .arg("scan")
+        .arg(root)
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(json_out.status.code(), Some(0));
+    let parsed: Value = serde_json::from_slice(&json_out.stdout).unwrap();
+    let findings = parsed["findings"].as_array().unwrap();
+    assert_eq!(findings[0]["severity"], "high");
+    assert_eq!(findings[1]["severity"], "low");
+
+    // Verify markdown output
+    let md_out = Command::new(bin())
+        .arg("scan")
+        .arg(root)
+        .args(["--format", "markdown", "--fail-on-findings"])
+        .output()
+        .unwrap();
+    assert_eq!(md_out.status.code(), Some(1));
+    let md = String::from_utf8_lossy(&md_out.stdout);
+    assert!(md.contains("| Severity | Rule | Target | Finding | Recommendation |"));
+    assert!(md.contains("`DG-D002`"));
+    assert!(md.contains("`DG-D003`"));
+}
