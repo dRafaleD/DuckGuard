@@ -1,3 +1,4 @@
+mod baseline;
 mod compose;
 mod discovery;
 mod dockerfile;
@@ -39,6 +40,12 @@ enum Command {
         /// Rule IDs to ignore (can be passed multiple times or comma-separated)
         #[arg(long = "ignore-rule", value_delimiter = ',')]
         ignore_rules: Vec<String>,
+        /// Suppress findings already recorded in a baseline JSON file
+        #[arg(long)]
+        baseline: Option<PathBuf>,
+        /// Write current findings to a baseline JSON file
+        #[arg(long)]
+        write_baseline: Option<PathBuf>,
         /// Disable colored terminal output
         #[arg(long)]
         no_color: bool,
@@ -82,6 +89,12 @@ enum RuntimeCommand {
         /// Timeout in seconds for each Docker CLI command
         #[arg(long, default_value_t = 15)]
         timeout_secs: u64,
+        /// Suppress findings already recorded in a baseline JSON file
+        #[arg(long)]
+        baseline: Option<PathBuf>,
+        /// Write current findings to a baseline JSON file
+        #[arg(long)]
+        write_baseline: Option<PathBuf>,
         /// Disable colored terminal output
         #[arg(long)]
         no_color: bool,
@@ -179,6 +192,27 @@ fn format_summary_line(
             findings.len(),
             errors.len()
         )
+    }
+}
+
+fn apply_baseline_options(
+    baseline_path: Option<&PathBuf>,
+    write_path: Option<&PathBuf>,
+    findings: &mut Vec<Finding>,
+    errors: &mut Vec<String>,
+) {
+    if let Some(path) = baseline_path {
+        if let Err(e) = baseline::filter_against_baseline(path, findings) {
+            errors.push(e);
+        }
+    }
+    if let Some(path) = write_path {
+        if errors.is_empty() {
+            match baseline::write_baseline(path, findings) {
+                Ok(count) => eprintln!("Wrote {count} baseline entry(ies) to {}", path.display()),
+                Err(e) => errors.push(e),
+            }
+        }
     }
 }
 
@@ -308,6 +342,8 @@ fn main() -> ExitCode {
                     ignore_rules,
                     containers,
                     timeout_secs,
+                    baseline,
+                    write_baseline,
                     no_color,
                 },
         } => {
@@ -320,6 +356,12 @@ fn main() -> ExitCode {
                 timeout_secs,
             });
             filter_and_sort_findings(&mut report.findings, severity, &ignored_set);
+            apply_baseline_options(
+                baseline.as_ref(),
+                write_baseline.as_ref(),
+                &mut report.findings,
+                &mut report.errors,
+            );
 
             emit_report(
                 OutputMeta {
@@ -341,6 +383,8 @@ fn main() -> ExitCode {
             severity,
             fail_on_findings,
             ignore_rules,
+            baseline,
+            write_baseline,
             no_color,
         } => {
             let (ignore_cfg, mut errors) = discovery::IgnoreConfig::load_for_target(&path);
@@ -358,6 +402,12 @@ fn main() -> ExitCode {
                 }
             }
             filter_and_sort_findings(&mut findings, severity, &ignored_set);
+            apply_baseline_options(
+                baseline.as_ref(),
+                write_baseline.as_ref(),
+                &mut findings,
+                &mut errors,
+            );
 
             let report = Report {
                 scanned_files: files.len(),

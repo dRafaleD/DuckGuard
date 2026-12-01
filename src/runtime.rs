@@ -472,6 +472,32 @@ pub fn inspect(c: &Value, out: &mut Vec<Finding>) -> Result<(), String> {
         );
     }
 
+    if let Some(devices) = host.get("Devices").and_then(Value::as_array) {
+        for dev in devices {
+            let host_dev = dev
+                .get("PathOnHost")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if !host_dev.is_empty() {
+                let detail = if rules::is_high_risk_host_device(host_dev) {
+                    format!("High-risk host device {host_dev} is mapped via HostConfig.Devices.")
+                } else {
+                    format!("Host device {host_dev} is mapped via HostConfig.Devices.")
+                };
+                add(
+                    out,
+                    name,
+                    "DG-R015",
+                    Severity::High,
+                    "Host device mapped into container",
+                    detail,
+                    "Remove unnecessary host device pass-throughs.",
+                );
+            }
+        }
+    }
+
     Ok(())
 }
 
@@ -502,6 +528,7 @@ mod tests {
                 "CpuQuota": 0,
                 "PidsLimit": 0,
                 "OomKillDisable": true,
+                "Devices": [{"PathOnHost": "/dev/mem", "PathInContainer": "/dev/mem"}],
                 "CapAdd": ["CAP_SYS_ADMIN", "net_admin"],
                 "SecurityOpt": ["seccomp=unconfined"]
             },

@@ -129,6 +129,33 @@ fn parse_compose_ignores(data: &str) -> InlineIgnores {
     ignores
 }
 
+fn collect_secret_keys(container: &Value) -> Vec<String> {
+    let mut keys = Vec::new();
+    if let Some(map) = container.as_mapping() {
+        for (k, v) in map {
+            let Some(key) = k.as_str() else { continue };
+            let val_str = v
+                .as_str()
+                .map(str::to_string)
+                .or_else(|| v.as_i64().map(|n| n.to_string()));
+            if let Some(val) = val_str {
+                if rules::is_sensitive_env_key(key) && rules::is_hardcoded_secret_value(&val) {
+                    keys.push(key.to_string());
+                }
+            }
+        }
+    } else if let Some(seq) = container.as_sequence() {
+        for item in seq.iter().filter_map(Value::as_str) {
+            if let Some((key, val)) = item.split_once('=') {
+                if rules::is_sensitive_env_key(key) && rules::is_hardcoded_secret_value(val) {
+                    keys.push(key.to_string());
+                }
+            }
+        }
+    }
+    keys
+}
+
 fn is_compose_port_all_interfaces(s: &str) -> bool {
     let raw = s.trim();
     if raw.is_empty() || raw.contains('$') {
@@ -409,51 +436,18 @@ pub fn scan(file: &Path, data: &str, out: &mut Vec<Finding>) -> Result<(), Strin
 
         if !ignores.is_service_ignored(name, "DG-C011") {
             if let Some(env) = service.get("environment") {
-                if let Some(map) = env.as_mapping() {
-                    for (k, v) in map {
-                        let Some(key) = k.as_str() else { continue };
-                        let val_str = v
-                            .as_str()
-                            .map(str::to_string)
-                            .or_else(|| v.as_i64().map(|n| n.to_string()));
-                        if let Some(val) = val_str {
-                            if rules::is_sensitive_env_key(key)
-                                && rules::is_hardcoded_secret_value(&val)
-                            {
-                                push_finding(
-                                    out,
-                                    file,
-                                    loc.clone(),
-                                    None,
-                                    "DG-C011",
-                                    Severity::High,
-                                    "Potential hardcoded secret in environment",
-                                    &format!("Environment key {key} contains a literal value."),
-                                    "Use Docker secrets, env_file outside VCS, or ${VAR} substitution instead of hardcoding credentials.",
-                                );
-                            }
-                        }
-                    }
-                } else if let Some(seq) = env.as_sequence() {
-                    for item in seq.iter().filter_map(Value::as_str) {
-                        if let Some((key, val)) = item.split_once('=') {
-                            if rules::is_sensitive_env_key(key)
-                                && rules::is_hardcoded_secret_value(val)
-                            {
-                                push_finding(
-                                    out,
-                                    file,
-                                    loc.clone(),
-                                    None,
-                                    "DG-C011",
-                                    Severity::High,
-                                    "Potential hardcoded secret in environment",
-                                    &format!("Environment key {key} contains a literal value."),
-                                    "Use Docker secrets, env_file outside VCS, or ${VAR} substitution instead of hardcoding credentials.",
-                                );
-                            }
-                        }
-                    }
+                for key in collect_secret_keys(env) {
+                    push_finding(
+                        out,
+                        file,
+                        loc.clone(),
+                        None,
+                        "DG-C011",
+                        Severity::High,
+                        "Potential hardcoded secret in environment",
+                        &format!("Environment key {key} contains a literal value."),
+                        "Use Docker secrets, env_file outside VCS, or ${VAR} substitution instead of hardcoding credentials.",
+                    );
                 }
             }
         }
@@ -480,6 +474,55 @@ pub fn scan(file: &Path, data: &str, out: &mut Vec<Finding>) -> Result<(), Strin
                     "Default Linux capabilities remain granted because cap_drop does not include ALL.",
                     "Add cap_drop: [ALL] and selectively add back only required capabilities.",
                 );
+            }
+        }
+
+        if !ignores.is_service_ignored(name, "DG-C013") {
+            if let Some(build_args) = service.get("build").and_then(|b| b.get("args")) {
+                for key in collect_secret_keys(build_args) {
+                    push_finding(
+                        out,
+                        file,
+                        loc.clone(),
+                        None,
+                        "DG-C013",
+                        Severity::High,
+                        "Potential hardcoded secret in Compose build args",
+                        &format!("Build arg {key} contains a literal value that may be baked into image layers."),
+                        "Use BuildKit secrets or ${VAR} references instead of hardcoding secrets in build.args.",
+                    );
+                }
+            }
+        }
+
+        if !ignores.is_service_ignored(name, "DG-C014") {
+            if let Some(devices) = service.get("devices").and_then(Value::as_sequence) {
+                for dev in devices {
+                    let host_dev = dev
+                        .as_str()
+                        .and_then(|s| s.split(':').next())
+                        .or_else(|| dev.get("source").and_then(Value::as_str))
+                        .unwrap_or("")
+                        .trim();
+                    if !host_dev.is_empty() {
+                        let detail = if rules::is_high_risk_host_device(host_dev) {
+                            format!("High-risk host device {host_dev} is mapped directly into the service.")
+                        } else {
+                            format!("Host device {host_dev} is mapped into the service.")
+                        };
+                        push_finding(
+                            out,
+                            file,
+                            loc.clone(),
+                            None,
+                            "DG-C014",
+                            Severity::High,
+                            "Host device mapped into Compose service",
+                            &detail,
+                            "Remove raw host device mappings unless strictly required and isolate access.",
+                        );
+                    }
+                }
             }
         }
     }
@@ -509,6 +552,12 @@ services:
     ipc: host
     userns_mode: host
     user: 0
+    build:
+      context: .
+      args:
+        DEPLOY_TOKEN: secret_build_token_123
+    devices:
+      - /dev/sda:/dev/sda
     cap_add:
       - CAP_SYS_ADMIN
       - net_admin

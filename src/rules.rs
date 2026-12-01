@@ -158,6 +158,20 @@ pub const RULES: &[RuleMeta] = &[
         name: "Capabilities are not dropped with cap_drop: [ALL]",
         description: "The service does not explicitly drop all default Linux capabilities before adding only required ones.",
     },
+    RuleMeta {
+        id: "DG-C013",
+        severity: Severity::High,
+        category: RuleCategory::Compose,
+        name: "Potential hardcoded secret in Compose build args",
+        description: "A Compose build.args entry assigns a literal value to a credential-like variable name.",
+    },
+    RuleMeta {
+        id: "DG-C014",
+        severity: Severity::High,
+        category: RuleCategory::Compose,
+        name: "Host device mapped into Compose service",
+        description: "The service exposes a host device node via devices, weakening device isolation.",
+    },
     // Runtime checks
     RuleMeta {
         id: "DG-R001",
@@ -256,6 +270,13 @@ pub const RULES: &[RuleMeta] = &[
         category: RuleCategory::Runtime,
         name: "OOM killer disabled for container",
         description: "HostConfig.OomKillDisable is enabled, which may allow the container to exhaust host memory.",
+    },
+    RuleMeta {
+        id: "DG-R015",
+        severity: Severity::High,
+        category: RuleCategory::Runtime,
+        name: "Host device mapped into container",
+        description: "HostConfig.Devices maps a host device node into the running container.",
     },
 ];
 
@@ -409,4 +430,15 @@ pub fn is_unpinned_image(image: &str) -> bool {
     }
     let last = image.rsplit('/').next().unwrap_or(image);
     !last.contains(':') || last.ends_with(":latest")
+}
+
+/// Checks whether a mapped host device path is particularly dangerous (raw memory/disks).
+pub fn is_high_risk_host_device(path: &str) -> bool {
+    let norm = path.trim().to_ascii_lowercase();
+    matches!(norm.as_str(), "/dev/mem" | "/dev/kmem" | "/dev/port")
+        || norm.starts_with("/dev/sd")
+        || norm.starts_with("/dev/nvme")
+        || norm.starts_with("/dev/vd")
+        || norm.starts_with("/dev/xvd")
+        || norm.starts_with("/dev/disk")
 }
