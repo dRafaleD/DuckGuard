@@ -35,8 +35,14 @@ pub struct RuntimeReport {
     pub errors: Vec<String>,
 }
 
+fn docker_bin() -> std::ffi::OsString {
+    std::env::var_os("DUCKGUARD_DOCKER_BIN")
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "docker".into())
+}
+
 fn docker(args: &[&str], timeout: Duration) -> Result<String, String> {
-    let mut child = Command::new("docker")
+    let mut child = Command::new(docker_bin())
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

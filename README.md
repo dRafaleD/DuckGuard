@@ -14,7 +14,7 @@ DuckGuard is a Rust CLI that checks Dockerfiles, Docker Compose files, and runni
 | Mode | Input | Requirements |
 | --- | --- | --- |
 | Static | Dockerfile and Compose files | DuckGuard executable |
-| Runtime | Configuration of running containers | DuckGuard, Docker CLI, and access to the current Docker daemon |
+| Runtime | Configuration of running containers | DuckGuard, Docker CLI (or `DUCKGUARD_DOCKER_BIN`), and access to the current Docker daemon |
 
 Static analysis runs locally. Runtime analysis uses `docker ps` and `docker container inspect`; it does not start containers or execute commands inside them.
 

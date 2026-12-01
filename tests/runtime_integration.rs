@@ -32,14 +32,7 @@ fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_duckguard")
 }
 
-fn path_with_shim(shim_dir: &Path) -> std::ffi::OsString {
-    let existing = std::env::var_os("PATH").unwrap_or_default();
-    let mut paths = vec![shim_dir.to_path_buf()];
-    paths.extend(std::env::split_paths(&existing));
-    std::env::join_paths(paths).unwrap()
-}
-
-fn install_fake_docker_shim(dir: &Path, slow_ps: bool) {
+fn install_fake_docker_shim(dir: &Path, slow_ps: bool) -> PathBuf {
     if slow_ps {
         fs::write(dir.join("slow_ps"), "").unwrap();
     }
@@ -60,7 +53,7 @@ fn main() {
         }
         return;
     }
-    if args.get(0).map(String::as_str) == Some("container")
+    if args.first().map(String::as_str) == Some("container")
         && args.get(1).map(String::as_str) == Some("inspect")
     {
         let target = if args.len() == 3 {
@@ -83,19 +76,14 @@ fn main() {
         let rs_path = dir.join("fake_docker.rs");
         let exe_path = dir.join("docker.exe");
         fs::write(&rs_path, src).unwrap();
-        let rustc = env!("CARGO").replace("cargo.exe", "rustc.exe");
-        let rustc_bin = if Path::new(&rustc).exists() {
-            rustc
-        } else {
-            "rustc".to_string()
-        };
-        let status = Command::new(rustc_bin)
+        let status = Command::new("rustc")
             .arg(&rs_path)
             .arg("-o")
             .arg(&exe_path)
             .status()
             .unwrap();
         assert!(status.success(), "failed to compile fake docker.exe shim");
+        exe_path
     }
 
     #[cfg(unix)]
@@ -107,6 +95,7 @@ fn main() {
         let mut perms = fs::metadata(&p).unwrap().permissions();
         perms.set_mode(0o755);
         fs::set_permissions(&p, perms).unwrap();
+        p
     }
 }
 
@@ -180,7 +169,7 @@ fn hardened_container_json() -> Value {
 fn runtime_scan_against_fake_containers_and_baseline() {
     let dir = TempDir::new("fake_containers");
     let root = &dir.0;
-    install_fake_docker_shim(root, false);
+    let shim = install_fake_docker_shim(root, false);
 
     fs::write(
         root.join("ps.txt"),
@@ -202,11 +191,9 @@ fn runtime_scan_against_fake_containers_and_baseline() {
     )
     .unwrap();
 
-    let path_env = path_with_shim(root);
-
     // Full scan across both fake containers
     let out = Command::new(bin())
-        .env("PATH", &path_env)
+        .env("DUCKGUARD_DOCKER_BIN", &shim)
         .args(["runtime", "scan", "--format", "json", "--fail-on-findings"])
         .output()
         .unwrap();
@@ -227,7 +214,7 @@ fn runtime_scan_against_fake_containers_and_baseline() {
 
     // Filter to hardened container only -> 0 findings, exit code 0
     let filtered = Command::new(bin())
-        .env("PATH", &path_env)
+        .env("DUCKGUARD_DOCKER_BIN", &shim)
         .args([
             "runtime",
             "scan",
@@ -247,7 +234,7 @@ fn runtime_scan_against_fake_containers_and_baseline() {
     // Baseline write & suppress on runtime scan
     let baseline_file = root.join("runtime-baseline.json");
     let write_base = Command::new(bin())
-        .env("PATH", &path_env)
+        .env("DUCKGUARD_DOCKER_BIN", &shim)
         .arg("runtime")
         .arg("scan")
         .arg("--write-baseline")
@@ -259,7 +246,7 @@ fn runtime_scan_against_fake_containers_and_baseline() {
     assert!(baseline_file.is_file());
 
     let after_base = Command::new(bin())
-        .env("PATH", &path_env)
+        .env("DUCKGUARD_DOCKER_BIN", &shim)
         .arg("runtime")
         .arg("scan")
         .arg("--baseline")
@@ -276,7 +263,7 @@ fn runtime_scan_against_fake_containers_and_baseline() {
 fn runtime_scan_falls_back_when_container_vanishes_and_enforces_timeout() {
     let dir = TempDir::new("fallback");
     let root = &dir.0;
-    install_fake_docker_shim(root, false);
+    let shim = install_fake_docker_shim(root, false);
 
     // No inspect_batch.json -> batch fails, falls back to individual inspect.
     // HARDENED_ID succeeds, VANISHED_ID fails -> scanned_containers == 1, errors == 1, exit code == 2.
@@ -292,7 +279,7 @@ fn runtime_scan_falls_back_when_container_vanishes_and_enforces_timeout() {
     .unwrap();
 
     let out = Command::new(bin())
-        .env("PATH", path_with_shim(root))
+        .env("DUCKGUARD_DOCKER_BIN", &shim)
         .args(["runtime", "scan", "--format", "json"])
         .output()
         .unwrap();
@@ -303,9 +290,9 @@ fn runtime_scan_falls_back_when_container_vanishes_and_enforces_timeout() {
 
     // Timeout test
     let slow_dir = TempDir::new("timeout");
-    install_fake_docker_shim(&slow_dir.0, true);
+    let slow_shim = install_fake_docker_shim(&slow_dir.0, true);
     let timeout_out = Command::new(bin())
-        .env("PATH", path_with_shim(&slow_dir.0))
+        .env("DUCKGUARD_DOCKER_BIN", &slow_shim)
         .args(["runtime", "scan", "--timeout-secs", "1", "--format", "json"])
         .output()
         .unwrap();
