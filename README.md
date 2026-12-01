@@ -61,6 +61,8 @@ DuckGuard scan compose.yml --format json
 DuckGuard scan . --format sarif > duckguard.sarif
 DuckGuard scan . --format markdown >> "$GITHUB_STEP_SUMMARY"
 DuckGuard scan . --severity high --ignore-rule DG-D007 --fail-on-findings
+DuckGuard scan . --write-baseline duckguard-baseline.json
+DuckGuard scan . --baseline duckguard-baseline.json --fail-on-findings
 DuckGuard init .
 DuckGuard runtime scan
 DuckGuard runtime scan --container web --timeout-secs 20
@@ -80,6 +82,7 @@ Supported output formats: `text` (with automatic TTY coloring, disable via `--no
 - CLI flag: `--ignore-rule DG-D003,DG-C008` (repeatable)
 - `.duckguardignore` in the scan target directory: list rule IDs (`DG-D003`) or path/glob patterns (`fixtures/`, `*.dev.yml`)
 - Inline comments in Dockerfile or Compose files: `# duckguard:ignore DG-D003` (next instruction/service) or `# duckguard:ignore-file DG-C008`
+- Baseline filtering: `--write-baseline duckguard-baseline.json` to record existing findings, then `--baseline duckguard-baseline.json` to report only new findings (works for both `scan` and `runtime scan`)
 
 Example finding from an intentionally privileged Compose service:
 
@@ -126,6 +129,8 @@ JSON output contains `findings` and `errors`, plus `scanned_files` for static sc
 | DG-C010 | Service image uses latest or no tag |
 | DG-C011 | Potential hardcoded secret in Compose environment |
 | DG-C012 | Capabilities not dropped with `cap_drop: [ALL]` |
+| DG-C013 | Potential hardcoded secret in Compose `build.args` |
+| DG-C014 | Host device mapped into Compose service (`devices`) |
 
 A missing Dockerfile USER instruction is an uncertainty: the base image may already provide a non-root user. A version tag also remains mutable; DG-D003 and DG-C010 are basic tag checks, not proof of immutable image provenance.
 
@@ -147,6 +152,7 @@ A missing Dockerfile USER instruction is an uncertainty: the base image may alre
 | DG-R012 | Potential credential in container environment |
 | DG-R013 | Container does not drop `ALL` capabilities |
 | DG-R014 | OOM killer disabled for container |
+| DG-R015 | Host device mapped into container (`HostConfig.Devices`) |
 
 These checks describe Docker configuration. For example, an entrypoint can switch from the configured startup user to a different process user.
 
@@ -183,6 +189,7 @@ Run `powershell -File scripts/package.ps1` on Windows to create a portable ZIP i
 ```text
 src/
   main.rs       CLI, filtering, and report output
+  baseline.rs   Baseline snapshot serialization and filtering
   discovery.rs  Supported file discovery and .duckguardignore
   model.rs      Findings, severities, rule metadata, and static reports
   rules.rs      Rule catalog and shared security classifiers
@@ -192,7 +199,8 @@ src/
   dockerfile.rs Dockerfile parser and checks
   compose.rs    Docker Compose parser and checks
   runtime.rs    Docker configuration collection and checks
-tests/          CLI integration tests
+tests/          CLI and fake-container runtime integration tests
+examples/       Hardened/insecure sample files and GitHub Actions workflow
 scripts/        Optional installers and Windows packaging
 ```
 
