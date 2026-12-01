@@ -1,4 +1,6 @@
+mod compose;
 mod discovery;
+mod dockerfile;
 mod model;
 mod rules;
 mod runtime;
