@@ -59,7 +59,9 @@ DuckGuard scan .
 DuckGuard scan Dockerfile
 DuckGuard scan compose.yml --format json
 DuckGuard scan . --format sarif > duckguard.sarif
+DuckGuard scan . --format markdown >> "$GITHUB_STEP_SUMMARY"
 DuckGuard scan . --severity high --ignore-rule DG-D007 --fail-on-findings
+DuckGuard init .
 DuckGuard runtime scan
 DuckGuard runtime scan --container web --timeout-secs 20
 DuckGuard runtime scan --format json
@@ -71,7 +73,7 @@ DuckGuard --help
 
 Available severity thresholds: `low`, `medium`, `high`, `critical`. The threshold filters both the displayed results and the failure condition.
 
-Supported output formats: `text` (with automatic TTY coloring, disable via `--no-color` or `NO_COLOR`), `json`, and `sarif` (SARIF v2.1.0).
+Supported output formats: `text` (with automatic TTY coloring, disable via `--no-color` or `NO_COLOR`), `json`, `sarif` (SARIF v2.1.0), and `markdown`.
 
 ### Suppressing findings
 
@@ -109,6 +111,9 @@ JSON output contains `findings` and `errors`, plus `scanned_files` for static sc
 | DG-D005 | ADD instruction used instead of COPY |
 | DG-D006 | Remote script piped directly to shell in RUN |
 | DG-D007 | Final stage has no HEALTHCHECK |
+| DG-D008 | Sensitive remote administration port exposed (`EXPOSE 22/23/3389/5900`) |
+| DG-D009 | `sudo` used inside `RUN` instruction |
+| DG-D010 | World-writable or setuid/setgid `chmod` in `RUN` |
 | DG-C001 | Privileged Compose service |
 | DG-C002 | Host network, PID, IPC, or user namespace |
 | DG-C003 | Docker socket or sensitive host path mount |
@@ -120,6 +125,7 @@ JSON output contains `findings` and `errors`, plus `scanned_files` for static sc
 | DG-C009 | Missing memory or CPU resource limits |
 | DG-C010 | Service image uses latest or no tag |
 | DG-C011 | Potential hardcoded secret in Compose environment |
+| DG-C012 | Capabilities not dropped with `cap_drop: [ALL]` |
 
 A missing Dockerfile USER instruction is an uncertainty: the base image may already provide a non-root user. A version tag also remains mutable; DG-D003 and DG-C010 are basic tag checks, not proof of immutable image provenance.
 
@@ -139,6 +145,8 @@ A missing Dockerfile USER instruction is an uncertainty: the base image may alre
 | DG-R010 | Insecure SecurityOpt configuration |
 | DG-R011 | No explicit container PIDs limit |
 | DG-R012 | Potential credential in container environment |
+| DG-R013 | Container does not drop `ALL` capabilities |
+| DG-R014 | OOM killer disabled for container |
 
 These checks describe Docker configuration. For example, an entrypoint can switch from the configured startup user to a different process user.
 
@@ -179,7 +187,10 @@ src/
   model.rs      Findings, severities, rule metadata, and static reports
   rules.rs      Rule catalog and shared security classifiers
   sarif.rs      SARIF v2.1.0 report serialization
-  scan.rs       Static Dockerfile and Compose checks
+  markdown.rs   Markdown report rendering and severity counts
+  scan.rs       Static scanner facade and inline ignore helpers
+  dockerfile.rs Dockerfile parser and checks
+  compose.rs    Docker Compose parser and checks
   runtime.rs    Docker configuration collection and checks
 tests/          CLI integration tests
 scripts/        Optional installers and Windows packaging
